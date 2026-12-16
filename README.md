@@ -2,6 +2,8 @@
 
 **交流 QQ 群：1063897401**
 
+---
+
 ## 一局的流程（回测、实盘一致）
 
 1. **开局 plan**：AI 看最近 200 根（`WARMUP_BARS`）+ 已收盘的大周期，给出：市场周期（五类之一）、上方阻力、下方支撑、可选 `skip`（铁丝网，跳过 5-50 根再重判，一局最多 5 次，超了作废）。
@@ -113,3 +115,87 @@ python viz\serve.py                         # 回放器（先停掉实战服务�
 ## 先不做
 
 - GRPO 先不做（等有显卡）。学习只靠经验库。
+
+---
+
+## 群友反馈榜单
+
+感谢群友的使用反馈与鼓励，以下为部分实测战绩与群友评价截图（聊天记录下方附对应高清原图，按时间从早到晚排列）：
+
+<p align="center">
+  <img src="qunyou/730BF11944C73931113107E72C811D37.png" alt="多日累计权益曲线 +224.74%" width="760" />
+</p>
+<p align="center"><sub>▲ 多日累计权益曲线总览（+2247.37 U / +224.74%，124 笔交易，胜率 65.3%）</sub></p>
+
+---
+
+<p align="center">
+  <img src="qunyou/QQ20261216-163747.png" alt="群友反馈：实盘翻倍 +333.65%" width="480" />
+</p>
+
+<p align="center">
+  <img src="qunyou/QQ20261216-163846.png" alt="群友反馈：MT5 多品种实测好评" width="480" />
+</p>
+
+<p align="center">
+  <img src="qunyou/QQ20261216-163905.png" alt="群友反馈：黄金做空止盈与魔改A股封板" width="480" />
+</p>
+
+<p align="center">
+  <img src="qunyou/QQ20261216-164009.png" alt="群友反馈：BTCUSDC 实盘盈利 +1900U 翻倍" width="480" />
+</p>
+
+---
+
+<p align="center">
+  <img src="qunyou/QQ20261216-164036.png" alt="群友反馈：双单浮盈 +1.19R / +1.29R" width="480" />
+</p>
+<p align="center">
+  <img src="qunyou/9920D02641CCAEA9F4584404D9717B1B.jpg" alt="对应原图：浮盈 +1.19R（TP1 已平一半）" width="280" />
+  <img src="qunyou/071A418A81420762B029472052276ED4.jpg" alt="对应原图：浮盈 +1.29R 空单持仓" width="280" />
+</p>
+<p align="center"><sub>▲ 上图聊天记录对应高清原图</sub></p>
+
+---
+
+<p align="center">
+  <img src="qunyou/QQ20261216-164131.png" alt="群友反馈：ETH 挂单信号实测吃 20 点" width="480" />
+</p>
+
+---
+
+<p align="center">
+  <img src="qunyou/QQ20261216-164141.png" alt="群友反馈：自改事件合约 100% 胜率" width="480" />
+</p>
+<p align="center">
+  <img src="qunyou/BCCAD1E36F88ED7C11080BEF148AF265.png" alt="对应原图：事件合约 +300U / 100% 胜率" width="720" />
+</p>
+<p align="center"><sub>▲ 上图聊天记录对应高清原图</sub></p>
+
+---
+
+<p align="center">
+  <img src="qunyou/QQ20261216-164211.png" alt="群友反馈：浮盈 +1.70R 与主动延伸止盈" width="480" />
+</p>
+<p align="center">
+  <img src="qunyou/0DF62321D1264DBEB857736F480DB239.jpg" alt="对应原图：精准挂空 K 线" width="203" />
+  <img src="qunyou/647733E05767D9865D2D5A8D8AF220BC.jpg" alt="对应原图：模拟持仓浮盈 +1.70R" width="350" />
+  <img src="qunyou/E0221BA64E28742EBE870CB45472ED9A.jpg" alt="对应原图：连续主动延伸止盈日志" width="180" />
+</p>
+<p align="center"><sub>▲ 上图聊天记录对应高清原图（精准入场 K 线 / +1.70R 持仓 / 延伸止盈时间线）</sub></p>
+
+---
+
+<p align="center">
+  <img src="qunyou/QQ20261216-164331.png" alt="群友反馈：ETH 连续两笔实盘盈利与推送联动" width="480" />
+</p>
+<p align="center">
+  <img src="qunyou/7785BAD27755D0BCEB1E43A40795377D.png" alt="对应原图：AI 实盘 15m 价格行为分析推送全文" width="380" />
+</p>
+<p align="center"><sub>▲ 上图聊天记录对应 AI 策略推送原图</sub></p>
+
+---
+
+<p align="center">
+  <img src="qunyou/EC34459067BF817E3BE21D0D324AFD53.png" alt="群友私聊反馈：第一笔开门红" width="480" />
+</p>
