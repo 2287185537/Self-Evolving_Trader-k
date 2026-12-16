@@ -1201,7 +1201,7 @@
           <button class="icon-btn" id="saveFeishu">保存</button>
           <button type="button" class="icon-btn" id="testFeishu" ${CFG.feishu_configured ? "" : "disabled"}>发送测试</button></div>
         <div class="set-hint" id="feishuTestResult" role="status" hidden></div>
-        <div class="set-hint settings-footer">测试使用已保存的 Webhook URL。实时模拟新增或更新挂单时发送纯文本信号，不发图片。只需要飞书自定义机器人的 Webhook URL；不支持签名校验。</div></div>`;
+        <div class="set-hint settings-footer">测试使用已保存的 Webhook URL。实时模拟挂单/更新、挂单成交、修改止盈止损、半仓止盈及平仓时发送纯文本通知，不发图片。只需要飞书自定义机器人的 Webhook URL；不支持签名校验。</div></div>`;
 
     $("setSource").value = CFG.source; $("setSym").value = CFG.symbol; $("setTf").value = CFG.interval;
     const applyMarket = async (body) => {

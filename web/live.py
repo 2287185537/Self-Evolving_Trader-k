@@ -54,37 +54,100 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def _send_feishu_order(url: str, symbol: str, interval: str, order, reason: str,
-                       *, reverse_exit: bool = False):
+def _format_feishu_order(symbol: str, interval: str, order, reason: str,
+                         *, reverse_exit: bool = False, previous_order=None) -> str:
     side = "做多" if order.side == "buy" else "做空"
     kind = "突破单" if order.kind == "stop" else "限价单"
     if reverse_exit:
-        text = (f"【模拟反向平仓挂单】{symbol} · {interval} · 反向{side}{kind}\n"
-                f"平仓触发价：{order.entry}（触发仅平仓，不反手开仓）")
+        updated = previous_order is not None and previous_order.side == order.side
+        title = "【模拟反向平仓挂单更新】" if updated else "【模拟反向平仓挂单】"
+        px_info = (f"{previous_order.entry} → {order.entry}"
+                   if updated and previous_order.entry != order.entry else f"{order.entry}")
+        text = (f"{title}{symbol} · {interval} · 反向{side}{kind}\n"
+                f"平仓触发价：{px_info}（触发仅平仓，不反手开仓）")
     else:
-        text = (f"【模拟挂单信号】{symbol} · {interval} · {side}{kind}\n"
+        updated = previous_order is not None and previous_order.side == order.side
+        title = "【模拟挂单更新】" if updated else "【模拟挂单信号】"
+        text = (f"{title}{symbol} · {interval} · {side}{kind}\n"
                 f"入场：{order.entry} | 止损：{order.sl}\n"
                 f"止盈 1：{order.tp1} | 止盈 2：{order.tp2}")
+        if updated:
+            diffs = [
+                f"{label} {getattr(previous_order, f)} → {getattr(order, f)}"
+                for f, label in (("entry", "入场"), ("sl", "止损"), ("tp1", "止盈 1"), ("tp2", "止盈 2"))
+                if getattr(previous_order, f) != getattr(order, f)
+            ]
+            if diffs:
+                text += "\n变更：" + "；".join(diffs)
     if reason:
         text += f"\n理由：{reason[:1000]}"
-    _send_feishu_text(url, text)
+    return text
+
+
+def _send_feishu_order(url: str, symbol: str, interval: str, order, reason: str,
+                       *, reverse_exit: bool = False, previous_order=None):
+    _send_feishu_text(url, _format_feishu_order(symbol, interval, order, reason,
+                                                reverse_exit=reverse_exit,
+                                                previous_order=previous_order))
+
+
+def _format_feishu_fill(symbol: str, interval: str, position, order_kind: str = "") -> str:
+    side = "多单" if position.side == "buy" else "空单"
+    kind = "（突破单）" if order_kind == "stop" else ("（限价单）" if order_kind == "limit" else "")
+    return (f"【模拟挂单成交】{symbol} · {interval} · {side}{kind}\n"
+            f"成交入场：{position.entry} | 止损：{position.sl}\n"
+            f"止盈 1：{position.tp1} | 止盈 2：{position.tp2}")
+
+
+def _send_feishu_fill(url: str, symbol: str, interval: str, position, order_kind: str = ""):
+    _send_feishu_text(url, _format_feishu_fill(symbol, interval, position, order_kind))
+
+
+def _format_feishu_modify(symbol: str, interval: str, previous_position, position, reason: str = "") -> str:
+    side = "多单" if position.side == "buy" else "空单"
+    diffs = [
+        f"{label} {getattr(previous_position, f)} → {getattr(position, f)}"
+        for f, label in (("sl", "止损"), ("tp1", "止盈 1"), ("tp2", "止盈 2"))
+        if getattr(previous_position, f) != getattr(position, f)
+    ]
+    tp1_note = f"{position.tp1}（已平半仓）" if position.half_closed else f"{position.tp1}"
+    text = (f"【模拟修改止盈止损】{symbol} · {interval} · {side}\n"
+            f"入场：{position.entry}\n"
+            f"变更：{'；'.join(diffs)}\n"
+            f"当前：止损 {position.sl} | 止盈 1：{tp1_note} | 止盈 2：{position.tp2}")
+    if reason:
+        text += f"\n理由：{reason[:1000]}"
+    return text
+
+
+def _send_feishu_modify(url: str, symbol: str, interval: str, previous_position, position, reason: str = ""):
+    _send_feishu_text(url, _format_feishu_modify(symbol, interval, previous_position, position, reason))
+
+
+def _format_feishu_exit(symbol: str, interval: str, position, outcome: str,
+                        exit_px: float | None, net_R: float | None, *, half_exit: bool = False) -> str:
+    side = "多单" if position.side == "buy" else "空单"
+    if half_exit:
+        return (f"【模拟半仓止盈提醒】{symbol} · {interval} · {side}\n"
+                f"TP1 平半仓：{position.tp1} | 入场：{position.entry}\n"
+                f"剩余半仓：止损 {position.sl} | TP2 {position.tp2}")
+    r_text = f"{net_R:+.2f}R" if net_R is not None else "—"
+    half_note = "（含 TP1 已平半仓）" if position.half_closed else ""
+    px_text = f"{exit_px}" if exit_px is not None else "—"
+    return (f"【模拟平仓提醒】{symbol} · {interval} · {side} · {outcome}\n"
+            f"入场：{position.entry} | 平仓：{px_text}\n"
+            f"净盈亏：{r_text}{half_note}")
 
 
 def _send_feishu_exit(url: str, symbol: str, interval: str, position, outcome: str,
                       exit_px: float | None, net_R: float | None, *, half_exit: bool = False):
-    side = "多单" if position.side == "buy" else "空单"
-    if half_exit:
-        text = (f"【模拟半仓止盈提醒】{symbol} · {interval} · {side}\n"
-                f"TP1 平半仓：{position.tp1} | 入场：{position.entry}\n"
-                f"剩余半仓：止损 {position.sl} | TP2 {position.tp2}")
-    else:
-        r_text = f"{net_R:+.2f}R" if net_R is not None else "—"
-        half_note = "（含 TP1 已平半仓）" if position.half_closed else ""
-        px_text = f"{exit_px}" if exit_px is not None else "—"
-        text = (f"【模拟平仓提醒】{symbol} · {interval} · {side} · {outcome}\n"
-                f"入场：{position.entry} | 平仓：{px_text}\n"
-                f"净盈亏：{r_text}{half_note}")
-    _send_feishu_text(url, text)
+    _send_feishu_text(url, _format_feishu_exit(symbol, interval, position, outcome,
+                                               exit_px, net_R, half_exit=half_exit))
+
+
+def _send_feishu_batch(url: str, messages: list[str]):
+    for text in messages:
+        _send_feishu_text(url, text)
 
 
 def _send_feishu_text(url: str, text: str) -> dict:
@@ -634,9 +697,12 @@ class LiveEngine:
             self._decide_latest_close(df)
             return 0
         self._set_busy(True, self._task_name())
-        previous_order = self.runner.state.pending
+        previous_order = (dataclasses.replace(self.runner.state.pending)
+                          if self.runner.state.pending is not None else None)
+        previous_position = (dataclasses.replace(self.runner.state.position)
+                             if self.runner.state.position is not None else None)
         previous_done = self.runner.done
-        previous_half_closed = bool(self.runner.state.position and self.runner.state.position.half_closed)
+        previous_half_closed = bool(previous_position and previous_position.half_closed)
         with self.lock:
             execution_bar = self._observe_after_order(df.iloc[j]) if self._order_window else None
         passive = j <= getattr(self, '_offline_end', -1)
@@ -651,31 +717,70 @@ class LiveEngine:
             self._save_active()
         self._set_busy(False)
         if not passive:
-            self._notify_order(previous_order)
-            self._notify_exit(previous_done, previous_half_closed, float(df['close'].iloc[j]))
+            self._notify_step_events(
+                previous_order=previous_order,
+                previous_position=previous_position,
+                previous_done=previous_done,
+                previous_half_closed=previous_half_closed,
+                bar_close=float(df['close'].iloc[j]),
+            )
         return 0
 
-    def _notify_order(self, previous_order):
+    def _dispatch_feishu(self, messages: list[str], name: str = "feishu-notify"):
         if getattr(self, '_stop_event', None) and self._stop_event.is_set():
             return
         url = self.feishu_webhook_url
-        order = self.runner.state.pending
-        if url and order is not None and order is not previous_order and order != previous_order:
-            pos = self.runner.state.position
-            reverse_exit = pos is not None and order.side != pos.side
-            decision = self.runner.ep.steps[-1]["decision"]
-            threading.Thread(target=_send_feishu_order, name="feishu-notify", daemon=True,
-                             args=(url, self.symbol, self.interval, order,
-                                   decision.get("reason") or ""),
-                             kwargs={"reverse_exit": reverse_exit}).start()
+        if url and messages:
+            threading.Thread(target=_send_feishu_batch, name=name, daemon=True,
+                             args=(url, list(messages))).start()
 
-    def _notify_exit(self, previous_done: bool, previous_half_closed: bool, bar_close: float):
-        if getattr(self, '_stop_event', None) and self._stop_event.is_set():
-            return
-        url = self.feishu_webhook_url
+    def _build_order_msg(self, previous_order) -> str | None:
         r = self.runner
-        if not url or r is None or r.state.position is None:
-            return
+        if r is None:
+            return None
+        order = r.state.pending
+        if order is not None and order != previous_order:
+            pos = r.state.position
+            reverse_exit = pos is not None and order.side != pos.side
+            last_step = r.ep.steps[-1] if (r.ep and r.ep.steps) else {}
+            decision = last_step.get("decision") or {}
+            return _format_feishu_order(
+                self.symbol, self.interval, dataclasses.replace(order),
+                decision.get("reason") or "",
+                reverse_exit=reverse_exit,
+                previous_order=previous_order,
+            )
+        return None
+
+    def _build_fill_msg(self, previous_position, previous_order=None) -> str | None:
+        r = self.runner
+        if r is None or previous_position is not None or r.state.position is None:
+            return None
+        order_kind = previous_order.kind if previous_order is not None else ""
+        return _format_feishu_fill(
+            self.symbol, self.interval, dataclasses.replace(r.state.position), order_kind
+        )
+
+    def _build_modify_msg(self, previous_position) -> str | None:
+        r = self.runner
+        if r is None or previous_position is None or r.state.position is None:
+            return None
+        pos = r.state.position
+        if pos.side != previous_position.side or pos.entry != previous_position.entry:
+            return None
+        if not any(getattr(previous_position, f) != getattr(pos, f) for f in ("sl", "tp1", "tp2")):
+            return None
+        last_step = r.ep.steps[-1] if (r.ep and r.ep.steps) else {}
+        decision = last_step.get("decision") or {}
+        reason = (decision.get("reason") or "") if decision.get("action") == "modify" else ""
+        return _format_feishu_modify(
+            self.symbol, self.interval, previous_position, dataclasses.replace(pos), reason
+        )
+
+    def _build_exit_msg(self, previous_done: bool, previous_half_closed: bool, bar_close: float) -> str | None:
+        r = self.runner
+        if r is None or r.state.position is None:
+            return None
         pos = dataclasses.replace(r.state.position)
         if r.done and not previous_done and r.ep is not None and r.ep.result_R is not None:
             last_step = r.ep.steps[-1] if r.ep.steps else {}
@@ -684,12 +789,45 @@ class LiveEngine:
             exit_px = last_ex.get("exit") if last_dec.get("action") == "auto_exit" else bar_close
             outcome = r.ep.outcome or "平仓"
             net_R = r.ep.net_R if r.ep.net_R is not None else r.ep.result_R
-            threading.Thread(target=_send_feishu_exit, name="feishu-exit-notify", daemon=True,
-                             args=(url, self.symbol, self.interval, pos, outcome, exit_px, net_R)).start()
-        elif not r.done and pos.half_closed and not previous_half_closed:
-            threading.Thread(target=_send_feishu_exit, name="feishu-exit-notify", daemon=True,
-                             args=(url, self.symbol, self.interval, pos, "TP1半仓止盈", pos.tp1, None),
-                             kwargs={"half_exit": True}).start()
+            return _format_feishu_exit(self.symbol, self.interval, pos, outcome, exit_px, net_R)
+        if not r.done and pos.half_closed and not previous_half_closed:
+            return _format_feishu_exit(
+                self.symbol, self.interval, pos, "TP1半仓止盈", pos.tp1, None, half_exit=True
+            )
+        return None
+
+    def _notify_step_events(self, previous_order, previous_position,
+                            previous_done: bool, previous_half_closed: bool, bar_close: float):
+        # 按单根 K 线真实发生顺序推送：成交 → 半仓/平仓 → 修改止盈止损 → 新挂单/更新挂单
+        msgs = [
+            m for m in (
+                self._build_fill_msg(previous_position, previous_order),
+                self._build_exit_msg(previous_done, previous_half_closed, bar_close),
+                self._build_modify_msg(previous_position),
+                self._build_order_msg(previous_order),
+            ) if m
+        ]
+        self._dispatch_feishu(msgs)
+
+    def _notify_order(self, previous_order):
+        msg = self._build_order_msg(previous_order)
+        if msg:
+            self._dispatch_feishu([msg], name="feishu-notify")
+
+    def _notify_fill(self, previous_position, previous_order=None):
+        msg = self._build_fill_msg(previous_position, previous_order)
+        if msg:
+            self._dispatch_feishu([msg], name="feishu-fill-notify")
+
+    def _notify_modify(self, previous_position):
+        msg = self._build_modify_msg(previous_position)
+        if msg:
+            self._dispatch_feishu([msg], name="feishu-modify-notify")
+
+    def _notify_exit(self, previous_done: bool, previous_half_closed: bool, bar_close: float):
+        msg = self._build_exit_msg(previous_done, previous_half_closed, bar_close)
+        if msg:
+            self._dispatch_feishu([msg], name="feishu-exit-notify")
 
     def _decide_latest_close(self, df):
         """仅绕过等区间，不绕过暂停、跳过或已处理的收盘线。"""
@@ -699,7 +837,10 @@ class LiveEngine:
             return
         ctx = df.tail(C.CONTEXT_BARS).reset_index(drop=True)
         self._set_busy(True, '手动模拟决策')
-        previous_order = self.runner.state.pending
+        previous_order = (dataclasses.replace(self.runner.state.pending)
+                          if self.runner.state.pending is not None else None)
+        previous_position = (dataclasses.replace(self.runner.state.position)
+                             if self.runner.state.position is not None else None)
         try:
             dec = self.ai.decide(ctx, self.runner.state, phase='manual')
             with self.lock:
@@ -716,7 +857,13 @@ class LiveEngine:
                     self._order_window = {'time': stamp + self.tf_sec, 'baseline': dict(self.forming or {}),
                                           'bar': None}
                 self._save_active()
-            self._notify_order(previous_order)
+            self._notify_step_events(
+                previous_order=previous_order,
+                previous_position=previous_position,
+                previous_done=False,
+                previous_half_closed=bool(previous_position and previous_position.half_closed),
+                bar_close=float(df['close'].iloc[j]),
+            )
         finally:
             self._set_busy(False)
 
