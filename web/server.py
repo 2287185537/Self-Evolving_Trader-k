@@ -22,6 +22,8 @@ from web.card_browser import browse_cards
 from web.live import LiveEngine, saved_market
 
 STATIC = Path(__file__).resolve().parent / "static"
+BINANCE_GUIDE = STATIC / "binance-guide"
+CLOUD_GUIDE = STATIC / "cloud-guide"
 VIZ = ROOT / "viz"
 PORT = 8777
 RUN_ID = uuid4().hex
@@ -156,6 +158,10 @@ def api_stream():
 
 
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
+if BINANCE_GUIDE.exists():
+    app.mount("/binance-guide", StaticFiles(directory=BINANCE_GUIDE, html=True), name="binance-guide")
+if CLOUD_GUIDE.exists():
+    app.mount("/cloud-guide", StaticFiles(directory=CLOUD_GUIDE, html=True), name="cloud-guide")
 if VIZ.exists():
     app.mount("/replay", StaticFiles(directory=VIZ, html=True), name="replay")
 

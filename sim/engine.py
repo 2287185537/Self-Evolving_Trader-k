@@ -497,12 +497,71 @@ class EpisodeRunner:
             px, outcome = float(bars[-1]['close']), '超时平仓'
         return _final_R(pos, px, st.risk, outcome) - self.costs.cost_R(pos, px, st.risk)
 
-    def _finish_auto_exit(self, j, bar, exit_px, outcome):
+    def _finish_auto_exit(self, j, bar, exit_px, outcome, *, intrabar: bool = False):
+        import time as _time
         st = self.state
-        self.ep.steps.append(_snap(j, bar, st, BarDecision("auto_exit"),
-                                   extra={"exit": exit_px, "outcome": outcome,
-                                          "half_closed": st.position.half_closed}))
+        extra = {"exit": exit_px, "outcome": outcome,
+                 "half_closed": st.position.half_closed}
+        if intrabar:
+            extra["intrabar"] = True
+            extra["settled_at"] = int(_time.time())
+        self.ep.steps.append(_snap(j, bar, st, BarDecision("auto_exit"), extra=extra))
         self._finish(outcome, exit_px=exit_px)
+
+    def fill_live_pending(self, j: int, bar: dict) -> bool:
+        """实盘盘中检测开仓挂单触价成交，并按成交后可确认行情立即检查盘中止盈止损。"""
+        import time as _time
+        st = self.state
+        if (not self.active or self.done or self.skip_left or self.ep is None
+                or st.position is not None or st.pending is None):
+            return False
+        if not _fill_pending(st.pending, bar):
+            return False
+        o = st.pending
+        st.risk = abs(o.entry - o.sl)
+        st.position = Position(o.side, o.entry, o.sl, o.tp1, o.tp2, initial_risk=st.risk)
+        st.pending = None
+        fill = _snap(j, bar, st, BarDecision("filled"),
+                     extra={"filled_at": o.entry, "intrabar": True, "settled_at": int(_time.time())})
+        self.ep.steps.append(fill)
+        done, exit_px, outcome = _entry_bar_exit(
+            st.position, o, bar, int(bar["time"]), use_ticks=False
+        )
+        if done:
+            self._bars.append({k: float(bar[k]) if k != "time" else int(bar[k])
+                               for k in ("time", "open", "high", "low", "close")})
+            self._finish_auto_exit(j, bar, exit_px, outcome, intrabar=True)
+        elif st.position.half_closed:
+            fill["position"] = asdict(st.position)
+        return True
+
+    def check_live_exit(self, j: int, bar: dict, *, allow_exit_order: bool = True) -> bool:
+        """实盘盘中检测止盈/止损/反向平仓触发，不等当前 K 线收盘。返回是否有状态变化。"""
+        st = self.state
+        if not self.active or self.done or self.skip_left or self.ep is None or st.position is None:
+            return False
+        prev_half = st.position.half_closed
+        exit_order = (st.pending if (allow_exit_order and st.pending is not None
+                                     and st.pending.side != st.position.side) else None)
+        bar_time = int(bar["time"])
+        done, exit_px, outcome = _exit_hit(
+            st.position, bar, bar_time, use_ticks=False, exit_order=exit_order
+        )
+        if done:
+            st.pending = None
+            self._bars.append({k: float(bar[k]) if k != "time" else int(bar[k])
+                               for k in ("time", "open", "high", "low", "close")})
+            self._finish_auto_exit(j, bar, exit_px, outcome, intrabar=True)
+            return True
+        if st.position.half_closed and not prev_half:
+            for step in reversed(self.ep.steps):
+                dec = step.get("decision") or {}
+                ex = step.get("extra") or {}
+                if dec.get("action") == "filled" and ex.get("intrabar") and step.get("t") == bar_time:
+                    step["position"] = asdict(st.position)
+                    break
+            return True
+        return False
 
     def _do_rezone(self, df, j, bar_time):
         self.plan, self.upper_band, self.lower_band, self.atr = _rezone(df, self.decider, j, self.atr)
@@ -513,7 +572,8 @@ class EpisodeRunner:
                               "count": self.rezone_count, "t": bar_time})
 
     # ---------- 喂一根已收盘 K 线 ----------
-    def feed(self, df: pd.DataFrame, j: int, *, execution_bar=None, passive=False) -> bool:
+    def feed(self, df: pd.DataFrame, j: int, *, execution_bar=None, passive=False,
+             already_filled: bool = False) -> bool:
         if self.done:
             return True
         # 跳过中：只数根数，数满就重新判
@@ -529,25 +589,27 @@ class EpisodeRunner:
         if not self.active:
             return self.done
         # 盘中手动挂单的首根仅用挂单后观测到的行情撮合，AI 仍看完整收盘线。
-        bar = df.iloc[j] if execution_bar is None else execution_bar
-        self._bars.append({k: bar[k] for k in ('time', 'open', 'high', 'low', 'close')})
+        closed_bar = df.iloc[j]
+        bar = closed_bar if execution_bar is None else execution_bar
+        rec_bar = closed_bar if already_filled else bar
+        self._bars.append({k: rec_bar[k] for k in ('time', 'open', 'high', 'low', 'close')})
         bar_time = int(bar["time"])
         if self.ep is None:         # 激活后的第一根：建局，画区间
-            self._make_ep(j, bar_time, float(bar["atr"]))
+            self._make_ep(j, bar_time, float(closed_bar["atr"]))
             self.ep.steps.append(self._zone_event(bar_time))
         if not passive or self.state.position or self.state.pending:
-            self._process(df, j, bar, bar_time, passive=passive)
+            self._process(df, j, bar, bar_time, passive=passive, already_filled=already_filled)
         if not self.done:
             self.step += 1
             if self.step >= C.MAX_BARS:
                 if self.state.position is not None:
-                    exit_px = float(bar["close"])
+                    exit_px = float(closed_bar["close"])
                     self._finish("超时平仓", exit_px=exit_px)
                 else:
                     self._finish("未成交超时")
         return self.done
 
-    def _process(self, df, j, bar, bar_time, *, passive=False):
+    def _process(self, df, j, bar, bar_time, *, passive=False, already_filled: bool = False):
         st = self.state
         plan = self.plan
         if not self.engaged:
@@ -577,6 +639,19 @@ class EpisodeRunner:
                 self.engaged = False  # 换了新区间，重新等它被碰到
                 return
 
+        fill_step = None
+        if already_filled and self.ep is not None:
+            closed_bar = df.iloc[j]
+            for step in reversed(self.ep.steps):
+                dec = step.get("decision") or {}
+                ex = step.get("extra") or {}
+                if dec.get("action") == "filled" and ex.get("intrabar") and step.get("t") == bar_time:
+                    step["bar_index"] = int(j)
+                    step["bar"] = [float(closed_bar["open"]), float(closed_bar["high"]),
+                                   float(closed_bar["low"]), float(closed_bar["close"])]
+                    fill_step = step
+                    break
+
         # 先判已有持仓是否出场（持仓本根之前已存在，本根极值可判；含反向平仓挂单）
         if st.position is not None:
             exit_order = st.pending if (st.pending is not None and st.pending.side != st.position.side) else None
@@ -585,7 +660,11 @@ class EpisodeRunner:
             )
             if done:
                 st.pending = None
-                self._finish_auto_exit(j, bar, exit_px, outcome)
+                self._finish_auto_exit(j, df.iloc[j] if already_filled else bar, exit_px, outcome)
+                return
+            if already_filled:
+                if fill_step is not None and st.position.half_closed:
+                    fill_step["position"] = asdict(st.position)
                 return
 
         # 再判挂单是否成交；只用成交后可确认的走势推进当根出场。

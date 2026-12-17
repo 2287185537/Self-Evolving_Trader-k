@@ -53,14 +53,32 @@
   const h1e = h1.addLineSeries({ color: C.ema, lineWidth: 2, priceLineVisible: false,
                                  lastValueVisible: false, crosshairMarkerVisible: false });
 
-  // 副图：成交量柱（主周期每根的成交量，涨绿跌红）。和大周期二选一，设置里切换，默认成交量。
+  // 副图：成交量柱（主周期每根的成交量，涨绿跌红）+ 蓝色 CVD 累计主动净量曲线。和大周期二选一，默认成交量。
   const h1v = h1.addHistogramSeries({ priceFormat: { type: "volume" }, priceLineVisible: false,
                                       lastValueVisible: false });
+  const h1cvd = h1.addLineSeries({ priceScaleId: "cvd", color: "#38bdf8", lineWidth: 2,
+                                   priceLineVisible: false, lastValueVisible: false,
+                                   crosshairMarkerVisible: true });
+  h1.priceScale("cvd").applyOptions({ visible: false, scaleMargins: { top: 0.1, bottom: 0.1 } });
   let subMode = localStorage.getItem("subMode") === "htf" ? "htf" : "vol";
   let lastH1Len = 0, baseTagTxt = "", highTagTxt = "";
   let lastM15Bars = [], lastH1Bars = [], lastForming = null, lastFormingH1 = null;
+  let lastClosedCvd = 0, hasCvdData = false;
   const volBar = b => ({ time: b.time, value: b.vol ?? b.tick_volume ?? 0,
                          color: b.close >= b.open ? "rgba(46,230,182,0.55)" : "rgba(255,92,122,0.55)" });
+
+  function buildCvdSeries(bars) {
+    let acc = 0, any = false;
+    const pts = [];
+    for (const b of bars) {
+      if (b.delta != null && isFinite(b.delta)) {
+        acc += Number(b.delta);
+        any = true;
+        pts.push({ time: b.time, value: acc });
+      }
+    }
+    return { pts, end: acc, any };
+  }
 
   // 副图只放当前模式那一路数据：两路混在同一张图会撑出不同的时间轴点集，柱子就和主图错位。
   function renderSubBars() {
@@ -68,6 +86,19 @@
     const m15bars = lastForming ? lastM15Bars.concat([lastForming]) : lastM15Bars;
     const h1bars = lastFormingH1 ? lastH1Bars.concat([lastFormingH1]) : lastH1Bars;
     h1v.setData(vol ? m15bars.map(volBar) : []);
+    const closedCvd = buildCvdSeries(lastM15Bars);
+    lastClosedCvd = closedCvd.end;
+    hasCvdData = closedCvd.any || (lastForming != null && lastForming.delta != null && isFinite(lastForming.delta));
+    if (vol && hasCvdData) {
+      const pts = closedCvd.pts.slice();
+      if (lastForming && lastForming.delta != null && isFinite(lastForming.delta)) {
+        pts.push({ time: lastForming.time, value: lastClosedCvd + Number(lastForming.delta) });
+      }
+      h1cvd.setData(pts);
+    } else {
+      h1cvd.setData([]);
+    }
+    if (vol) $("h1Title").textContent = hasCvdData ? "成交量 · CVD" : "成交量";
     h1c.setData(vol ? [] : h1bars.map(b => ({ time: b.time, open: b.open, high: b.high,
                                               low: b.low, close: b.close })));
     h1e.setData(vol ? [] : h1bars.filter(b => b.ema20 != null).map(b => ({ time: b.time, value: b.ema20 })));
@@ -76,9 +107,9 @@
   function applySubMode() {
     const vol = subMode === "vol";
     h1c.applyOptions({ visible: !vol }); h1e.applyOptions({ visible: !vol });
-    h1v.applyOptions({ visible: vol });
+    h1v.applyOptions({ visible: vol }); h1cvd.applyOptions({ visible: vol });
     renderSubBars();
-    $("h1Title").textContent = vol ? "成交量" : "大方向";
+    $("h1Title").textContent = vol ? (hasCvdData ? "成交量 · CVD" : "成交量") : "大方向";
     $("highTag").textContent = vol ? baseTagTxt : highTagTxt;
     const r = vol ? m15.timeScale().getVisibleLogicalRange()
                   : (lastH1Len ? { from: lastH1Len - 120, to: lastH1Len + 8 } : null);
@@ -123,7 +154,7 @@
     if (!d || view !== current) return;
     if (d.booting) {
       if (lastMarket) {
-        [m15c, m15e, h1c, h1e, h1v].forEach(series => series.setData([]));
+        [m15c, m15e, h1c, h1e, h1v, h1cvd].forEach(series => series.setData([]));
         startMarket("");
       }
       return;
@@ -153,7 +184,12 @@
     if (d.forming) {
       m15c.update(d.forming); barTimes.add(d.forming.time);
       lastForming = d.forming;
-      if (subMode === "vol") h1v.update(volBar(d.forming));   // 正在走的这根也显示成交量
+      if (subMode === "vol") {
+        h1v.update(volBar(d.forming));   // 正在走的这根也显示成交量
+        if (hasCvdData && d.forming.delta != null && isFinite(d.forming.delta)) {
+          h1cvd.update({ time: d.forming.time, value: lastClosedCvd + Number(d.forming.delta) });
+        }
+      }
     }
     lastBarT = Math.max(lastM15T, d.forming ? d.forming.time : 0);
     if (d.forming_h1) {
@@ -167,6 +203,7 @@
     firstLoad = true;
     lastM15Len = lastM15T = lastH1Len = lastBarT = 0;
     lastM15Bars = []; lastH1Bars = []; lastForming = null; lastFormingH1 = null;
+    lastClosedCvd = 0; hasCvdData = false;
     barTimes.clear();
     setPriceLines({});
     setEvents({});
@@ -950,7 +987,7 @@
         <div><span>每 R 风险</span><b>${fx(p.risk)}</b></div>
         <div><span>半仓</span><b>${p.half_closed ? "TP1 已平一半" : "未平"}</b></div>
         ${(o && o.side !== p.side && o.entry) ? `<div><span>反向平仓</span><b class="c-sl">${fx(o.entry)} (${o.kind === "stop" ? "突破" : "限价"})</b></div>` : ""}</div>
-        <div class="muted small">TP1 到了平一半；剩下一半用原止损扛到 TP2；触发反向挂单则直接平仓不开新仓。</div></div>`;
+        <div class="muted small">止盈止损及反向平仓触价即实时结算（不等收盘）；TP1 平一半，剩半仓用原止损扛到 TP2。</div></div>`;
     } else if (o) {
       const dist = s.price != null ? (o.entry - s.price) : null;
       h = `<div class="card"><div class="card-h"><span class="card-t">ORDER · 挂单中</span>
@@ -967,7 +1004,7 @@
   }
 
   function tlItem(st) {
-    let time = st.t ? hm(st.kind === "decision" ? st.t + S.tf_sec : st.t) : "--:--";
+    let time = st.settled_at ? hm(st.settled_at) : (st.t ? hm(st.kind === "decision" ? st.t + S.tf_sec : st.t) : "--:--");
     let line, detail = "";
     if (st.kind === "event") {
       line = `<span class="badge b-ev">${EVT[st.event] || st.event}</span>` +
@@ -1106,7 +1143,7 @@
         <div class="set-hint">${sourceHint}</div>
         ${isBinance ? `<div class="set-row settings-actions">
           <span class="set-label">还没有注册币安账号？</span>
-          <a class="icon-btn source-control source-register" href="https://share.note.youdao.com/s/lzDejOv" target="_blank" rel="noopener noreferrer">注册币安账户</a>
+          <a class="icon-btn source-control source-register" href="/static/binance-guide/index.html" target="_blank" rel="noopener noreferrer">注册币安账户</a>
         </div>` : ""}</div>
 
       <div class="card"><div class="card-h"><span class="card-t">MARKET · 品种与周期</span></div>
