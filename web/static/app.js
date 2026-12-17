@@ -9,7 +9,7 @@
   const C = {
     up: col("--up"), down: col("--down"), ema: col("--ema"), res: col("--res"), sup: col("--sup"),
     entry: col("--entry"), sl: col("--sl"), tp: col("--tp"),
-    order: col("--ev-order"), fill: col("--ev-fill"), exit: col("--ev-exit"), accent: col("--accent"),
+    order: col("--ev-order"), cancel: col("--ev-cancel"), fill: col("--ev-fill"), exit: col("--ev-exit"), accent: col("--accent"),
   };
   const CYCLE_COLOR = { "极速上涨": "#34f5c8", "极速下跌": "#ff5c7a", "上涨通道": "#4ade80",
                         "下跌通道": "#f87171", "震荡区间": "#a78bfa" };
@@ -243,6 +243,8 @@
       if (st.action === "place_stop" || st.action === "place_limit")
         ev.push({ t: st.t, type: "order", side: st.side,
                   text: st.reverse_exit ? "平仓挂单" : (st.side === "buy" ? "挂多" : "挂空") });
+      else if (st.action === "cancel" && st.applied !== false)
+        ev.push({ t: st.t, type: "cancel", text: "撤单" });
       else if (st.action === "filled") ev.push({ t: st.t, type: "fill", text: "成交" });
       else if (st.action === "auto_exit") ev.push({ t: st.t, type: "exit", text: st.outcome || "出场" });
     }
@@ -250,8 +252,8 @@
     const markers = ev.filter(e => barTimes.has(e.t)).map(e => ({
       time: e.t,
       position: e.type === "order" ? (e.side === "buy" ? "belowBar" : "aboveBar") : "aboveBar",
-      color: e.type === "order" ? C.order : e.type === "fill" ? C.fill : C.exit,
-      shape: e.type === "order" ? (e.side === "buy" ? "arrowUp" : "arrowDown") : e.type === "fill" ? "circle" : "square",
+      color: e.type === "order" ? C.order : e.type === "cancel" ? C.cancel : e.type === "fill" ? C.fill : C.exit,
+      shape: e.type === "order" ? (e.side === "buy" ? "arrowUp" : "arrowDown") : (e.type === "fill" || e.type === "cancel") ? "circle" : "square",
       text: e.text,
     })).sort((a, b) => a.time - b.time);
     const sig = JSON.stringify(markers);
@@ -303,7 +305,7 @@
     for (const e of chartEvents) {
       const x = m15.timeScale().timeToCoordinate(e.t);
       if (x === null) continue;
-      const color = e.type === "order" ? C.order : e.type === "fill" ? C.fill : C.exit;
+      const color = e.type === "order" ? C.order : e.type === "cancel" ? C.cancel : e.type === "fill" ? C.fill : C.exit;
       octx.strokeStyle = color; octx.globalAlpha = .55; octx.setLineDash([3, 4]); octx.lineWidth = 1;
       octx.beginPath(); octx.moveTo(x, 0); octx.lineTo(x, paneH); octx.stroke(); octx.setLineDash([]);
       octx.globalAlpha = 1;
@@ -778,7 +780,8 @@
     let cls = "b-hold";
     if (a === "place_stop" || a === "place_limit") cls = st.side === "buy" ? "b-buy" : "b-sell";
     else if (a === "filled") cls = "b-fill"; else if (a === "auto_exit") cls = "b-exit";
-    else if (a === "cancel" || a === "modify") cls = "b-order";
+    else if (a === "cancel") cls = "b-cancel";
+    else if (a === "modify") cls = "b-order";
     const side = (a === "place_stop" || a === "place_limit") ? (st.side === "buy" ? " · 多" : " · 空") : "";
     const status = st.applied === false && a !== 'hold' ? ' · 未执行' : '';
     return `<span class="badge ${cls}">${st.manual ? '手动 · ' : ''}${ACT[a] || a}${side}${status}</span>`;
