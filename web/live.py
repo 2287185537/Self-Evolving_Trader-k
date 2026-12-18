@@ -1229,18 +1229,32 @@ class LiveEngine:
         return {"ok": True, "pending": True}
 
     def _apply_switch(self):
-        if self.switch_req is None or not self._context_lock.acquire(blocking=False):
-            return
+        with self.lock:
+            if self.switch_req is None:
+                return
+            needs_context = (
+                self.instance_id == 'default'
+                or (self.runner is not None and self.runner.ep is not None)
+            )
+        has_context = False
+        if needs_context:
+            if not self._context_lock.acquire(blocking=False):
+                return
+            has_context = True
         if not self._market_lock.acquire(blocking=False):
-            self._context_lock.release()
+            if has_context:
+                self._context_lock.release()
             return
         try:
-            self._activate_context()
+            if has_context:
+                self._activate_context()
             with self.lock:
                 req = self.switch_req
-                self.switch_req = None
                 if not req:
                     return
+                if not has_context and self.runner is not None and self.runner.ep is not None:
+                    return
+                self.switch_req = None
                 if (req["source"], req["symbol"], req["interval"]) == (self.source, self.symbol, self.interval):
                     self._decision_requested |= req["analyze_now"]
                     return
@@ -1251,7 +1265,10 @@ class LiveEngine:
                 self._abandon(f"切换到 {req['source']} {req['symbol']} {req['interval']}")
                 old_heat = self.heat
                 self.source, self.symbol, self.interval = req["source"], req["symbol"], req["interval"]
-                self._activate_context()
+                if has_context:
+                    self._activate_context()
+                else:
+                    self.high_interval = C.TF_PAIR[self.interval]
                 self.tf_sec = C.TF_SECONDS[self.interval]
                 self.m15 = self.h1 = self.forming = self.forming_h1 = self.price = None
                 self.ai = None
@@ -1267,7 +1284,8 @@ class LiveEngine:
                 old_heat.set_symbol("", 0)  # 暂停旧市场的订单簿和成交量采集
         finally:
             self._market_lock.release()
-            self._context_lock.release()
+            if has_context:
+                self._context_lock.release()
 
     # ---------------- 一局结束 ----------------
     def _finalize(self, r: EpisodeRunner):
@@ -1385,6 +1403,11 @@ class LiveEngine:
 
     def state(self) -> dict:
         with self.lock:
+            req = self.switch_req
+            if req is not None and (req["source"], req["symbol"], req["interval"]) != (self.source, self.symbol, self.interval):
+                return {"booting": True, "source": req["source"], "symbol": req["symbol"],
+                        "interval": req["interval"], "error": "正在切换市场…",
+                        "connectivity_failed": False}
             if self.m15 is None:
                 return {"booting": True, "source": self.source, "symbol": self.symbol,
                         "interval": self.interval, "error": self.error,
@@ -1407,7 +1430,7 @@ class LiveEngine:
                     last_dec = next((s for s in reversed(h["steps"]) if s["kind"] == "decision"), None)
                     if last_dec:
                         break
-            now = time.time()
+            now = MT5.server_now() if self.source == "mt5" else time.time()
             countdown = int(self.forming["time"] + self.tf_sec - now) if self.forming else None
             pos_v, pend_v, tent = self._view_pos_pend(st)
             ub, lb = (r.upper_band, r.lower_band) if r else (None, None)
@@ -1429,7 +1452,7 @@ class LiveEngine:
                         if self.m15 is not None and len(self.m15)
                         and pd.notna(self.m15["atr"].iloc[-1]) else None),
                 "min_tp1_atr": C.MIN_TP1_ATR,
-                "countdown": max(0, countdown) if countdown is not None else None,
+                "countdown": max(0, min(self.tf_sec, countdown)) if countdown is not None else None,
                 "tf_sec": self.tf_sec,
                 "error": '模拟局存档未成功，暂停推进并重试，请检查磁盘。' if self._save_failed else self.error,
                 "connectivity_failed": self.connectivity_failed,
