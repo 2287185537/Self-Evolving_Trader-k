@@ -1376,7 +1376,7 @@ class LiveEngine:
                 "market": (meta.get("source"), d.get("symbol"), meta.get("interval", "15m")),
                 "outcome": d.get("outcome"), "R": d.get("result_R"),
                 "upper": d.get("upper"), "lower": d.get("lower"),
-                "steps": [_compact(s, d["episode_id"]) for s in d.get("steps", [])]}
+                "steps": _compact_steps(d.get("steps", []), d["episode_id"])}
 
     # ---------------- 给页面的数据 ----------------
     def toggle_pause(self) -> bool:
@@ -1392,7 +1392,11 @@ class LiveEngine:
             r = self.runner
             plan = r.plan if r else None
             st = r.state if r else None
-            steps = [_compact(s, r.episode_id) for s in (r.ep.steps if r and r.ep else [])]
+            steps = _compact_steps(
+                r.ep.steps if r and r.ep else [],
+                r.episode_id if r else "",
+                active_pos=st.position if (st and r and not r.done) else None,
+            )
             if r and not r.ep and r.skip_events:
                 steps = [_compact(s, r.episode_id) for s in r.skip_events]
             market = (f"{self.source}_live", self.symbol, self.interval)
@@ -1529,6 +1533,63 @@ def _pos(p, price, risk) -> dict:
         d["float_R"] = round(((price - p.entry) if p.side == "buy" else (p.entry - price)) / risk, 3)
     d["risk"] = risk
     return d
+
+
+def _tp1_step(pos: dict, eid: str, fallback_t, *, offline: bool = False) -> dict | None:
+    """构造 TP1 平半仓的前端展示步（供主图标记与时间线复用）。"""
+    tp1 = pos.get("tp1")
+    tp2 = pos.get("tp2")
+    if not tp1 or (tp2 is not None and tp2 == tp1):
+        return None
+    t = pos.get("tp1_t") or fallback_t
+    if not t:
+        return None
+    realized = round(float(pos.get("realized_R") or 0.0), 3)
+    sl = pos.get("sl")
+    settled_at = pos.get("tp1_settled_at")
+    r_txt = f"（已锁 +{realized:.2f}R）" if realized > 0 else ""
+    sl_txt = f"{float(sl):g}" if sl else "原止损"
+    tp2_txt = f"{float(tp2):g}" if tp2 else "—"
+    return {
+        "kind": "decision", "action": "tp1_partial", "side": pos.get("side"),
+        "manual": False, "applied": True, "reverse_exit": False, "offline": offline,
+        "intrabar": bool(settled_at), "settled_at": settled_at,
+        "entry": None, "sl": sl, "tp1": tp1, "tp2": tp2, "realized_R": realized,
+        "cycle": None,
+        "reason": f"触及 TP1 {float(tp1):g} 自动平半仓{r_txt}，剩半仓保留原止损 {sl_txt} 持有至 TP2 {tp2_txt}。",
+        "t": t, "ep": eid, "filled_at": None, "exit": tp1, "outcome": "TP1平半仓",
+    }
+
+
+def _compact_steps(raw_steps: list, eid: str, *, active_pos=None) -> list[dict]:
+    """压缩步列表，并在首次进入 TP1 半仓状态的位置补出 TP1 平半仓展示步。"""
+    out: list[dict] = []
+    tp1_emitted = False
+    for s in raw_steps:
+        comp = _compact(s, eid)
+        if "event" in s:
+            out.append(comp)
+            continue
+        pos = s.get("position") or {}
+        ex = s.get("extra") or {}
+        dec = s.get("decision") or {}
+        act = dec.get("action")
+        half_now = bool(pos.get("half_closed") or ex.get("half_closed"))
+        if half_now and not tp1_emitted:
+            tp1_item = _tp1_step(pos, eid, s.get("t"), offline=bool(ex.get("offline", False)))
+            if tp1_item is not None:
+                tp1_emitted = True
+                if act == "filled":
+                    out.append(comp)
+                    out.append(tp1_item)
+                    continue
+                out.append(tp1_item)
+        out.append(comp)
+    if not tp1_emitted and active_pos is not None and getattr(active_pos, "half_closed", False):
+        tp1_item = _tp1_step(dataclasses.asdict(active_pos), eid, getattr(active_pos, "tp1_t", None))
+        if tp1_item is not None:
+            out.append(tp1_item)
+    return out
 
 
 def _compact(s: dict, eid: str) -> dict:

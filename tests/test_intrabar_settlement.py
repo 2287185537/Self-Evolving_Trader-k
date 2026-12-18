@@ -115,14 +115,23 @@ def test_intrabar_tp1_half_close_then_bar_close_no_duplicate_then_tp2(env):
         sent.clear()
 
         fm_t = int(e.m15['time'].iloc[-1]) + 900
-        # 1) 盘中触及 TP1=105 -> 立刻半仓止盈并发一次飞书
+        # 1) 盘中触及 TP1=105 -> 立刻半仓止盈并发一次飞书，同时时间线立刻出现 tp1_partial
         e.forming = make_bar(fm_t, 100.8, 105.5, 100.5, 105.2)
         e.price = 105.2
         assert e._worker_step() == 0
         assert not e.runner.done
         assert e.runner.state.position.half_closed is True
         assert e.runner.state.position.realized_R == pytest.approx(0.5)
+        assert e.runner.state.position.tp1_t == fm_t
+        assert e.runner.state.position.tp1_settled_at is not None
         assert len(sent) == 1 and '【模拟半仓止盈提醒】' in sent[0]
+        tl_now = e.state()['timeline']
+        tp1_items = [x for x in tl_now if x.get('action') == 'tp1_partial']
+        assert len(tp1_items) == 1
+        assert tp1_items[0]['t'] == fm_t
+        assert tp1_items[0]['exit'] == pytest.approx(105.0)
+        assert tp1_items[0]['realized_R'] == pytest.approx(0.5)
+        assert tp1_items[0]['settled_at'] == e.runner.state.position.tp1_settled_at
 
         # 2) 同根后续轮询未触 SL/TP2 -> 不重复结算、不重复推送
         e.forming = make_bar(fm_t, 100.8, 105.8, 100.5, 103.5)
@@ -130,7 +139,7 @@ def test_intrabar_tp1_half_close_then_bar_close_no_duplicate_then_tp2(env):
         assert e._worker_step() == 0.5
         assert len(sent) == 1
 
-        # 3) 该根正常收盘（仍未到 TP2/SL）-> 保持半仓且不重复加 realized_R、不重发 TP1 飞书
+        # 3) 该根正常收盘（仍未到 TP2/SL）-> 保持半仓且不重复加 realized_R、不重发 TP1 飞书、时间线仍只有 1 条 tp1_partial
         _close_bar(e, rows, 100.8, 105.8, 100.5, 104.0)
         e.forming = None
         e._worker_step()
@@ -139,8 +148,12 @@ def test_intrabar_tp1_half_close_then_bar_close_no_duplicate_then_tp2(env):
         assert e.runner.state.position.realized_R == pytest.approx(0.5)
         assert len(sent) == 1
         assert decide.call_count == 2  # 开仓后第一次收盘正常调用 AI decide
+        tl_after = e.state()['timeline']
+        tp1_after = [x for x in tl_after if x.get('action') == 'tp1_partial']
+        assert len(tp1_after) == 1
+        assert tp1_after[0]['t'] == fm_t
 
-        # 4) 下一根盘中触及 TP2=110 -> 立刻全平止盈 (+1.5R)
+        # 4) 下一根盘中触及 TP2=110 -> 立刻全平止盈 (+1.5R)，结局后历史记录也保留唯一一条 tp1_partial
         fm_t2 = int(e.m15['time'].iloc[-1]) + 900
         e.forming = make_bar(fm_t2, 104.0, 110.5, 103.8, 110.2)
         e.price = 110.2
@@ -149,6 +162,10 @@ def test_intrabar_tp1_half_close_then_bar_close_no_duplicate_then_tp2(env):
         assert e.runner.ep.outcome == '止盈'
         assert e.runner.ep.result_R == pytest.approx(1.5)
         assert len(sent) == 2 and '【模拟平仓提醒】' in sent[1] and '含 TP1 已平半仓' in sent[1]
+        e._worker_step()
+        hist_tp1 = [x for x in e.history[-1]['steps'] if x.get('action') == 'tp1_partial']
+        assert len(hist_tp1) == 1
+        assert hist_tp1[0]['t'] == fm_t and hist_tp1[0]['exit'] == pytest.approx(105.0)
 
 
 def test_intrabar_tp1_then_sl_same_forming_bar_preserves_order(env):
